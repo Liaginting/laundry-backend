@@ -1,0 +1,140 @@
+================================================================================
+LAPORAN PERUBAHAN & IMPLEMENTASI FITUR BACKEND LAUNDRY
+Repository : laundry-backend (NestJS + Prisma + PostgreSQL)
+Tanggal    : 11 November 2026
+Commit ID  : 158e32a
+================================================================================
+
+1. RINGKASAN FITUR YANG TELAH DIBUAT
+--------------------------------------------------------------------------------
+[1] Pembayaran QRIS Diisi oleh Pelanggan:
+    - Pelanggan mengisikan nominal bayar, bukti pembayaran / ID transaksi QRIS,
+      dan catatan pada endpoint:
+      POST /orders/:id/pay-qris
+    - Validasi: Sistem menolak jika nominal yang dibayarkan kurang dari total
+      tagihan pesanan.
+    - Status pembayaran otomatis berubah menjadi MENUNGGU_VERIFIKASI.
+
+[2] Biaya Tambahan Antar & Jemput per KM (Google Maps API):
+    - Modul DeliveryService (src/delivery/delivery.service.ts) menghitung jarak rute
+      menggunakan Google Maps Distance Matrix API.
+    - Dilengkapi Fallback Geodesik (Haversine Formula) jika API key belum diisi,
+      sehingga aplikasi tetap dapat menghitung jarak koordinat secara presisi
+      tanpa pernah crash.
+    - Opsi Antar-Jemput:
+      * AMBIL_SENDIRI : Biaya Rp 0
+      * DIANTAR       : Jarak (km) x Tarif per km (default Rp 2.500)
+      * DIJEMPUT      : Jarak (km) x Tarif per km
+      * ANTAR_JEMPUT  : 2 x (Jarak (km) x Tarif per km)
+
+[3] Alamat Nempel di Data Pengguna:
+    - Tabel Customer diperluas dengan field:
+      alamat, latitude, longitude, dan catatanAlamat.
+    - Saat pesanan baru dibuat (POST /orders), sistem otomatis mengambil alamat
+      dan titik koordinat dari profil pelanggan jika pelanggan tidak mengirim
+      alamat khusus baru.
+
+[4] Sistem "Harus Bayar Dulu" (Pre-Payment Guard):
+    - Status awal pesanan yang baru dibuat adalah:
+      * status            : MENUNGGU_PEMBAYARAN
+      * statusPembayaran  : BELUM_DIBAYAR
+    - Di method updateStatus(): Kasir atau admin dicegah memproses cucian
+      (DIPROSES, SEDANG_DICUCI, SEDANG_DISETRIKA, dll) jika statusPembayaran
+      belum LUNAS.
+
+[5] Pelanggan Bisa Melihat Estimasi Selesai:
+    - Waktu estimasi selesai dihitung otomatis dari durasi pengerjaan layanan
+      (misal: Reguler 2 hari = 48 jam, Express 1 hari = 24 jam).
+    - Response pesanan menyertakan:
+      * estimasiSelesaiAt : Tanggal dan jam target cucian siap diambil
+      * sisaWaktu         : Hitung mundur dinamis (contoh: "1 hari 4 jam lagi")
+      * isOverdue         : Flag penanda apakah cucian melebihi batas waktu
+
+[6] Dashboard Pelanggan:
+    - Endpoint: GET /api/customers/:id/dashboard
+    - Menyajikan data:
+      * Profil pelanggan dan alamat nempel tersimpan
+      * Ringkasan statistik (total pesanan, pesanan aktif, pesanan selesai, total pengeluaran)
+      * Daftar pesanan aktif lengkap dengan status, string QRIS bayar, dan sisa waktu
+      * Riwayat cucian terdahulu
+      * Daftar klaim pakaian hilang/rusak yang sedang berjalan
+
+[7] Dashboard & Peran Admin:
+    - Endpoint: GET /orders/admin/dashboard
+    - Rekap informasi operasional:
+      * Total omset harian dan keseluruhan
+      * Jumlah pesanan yang butuh verifikasi QRIS
+      * Jumlah pesanan yang sedang dicuci / diproses
+      * Jumlah pesanan yang terlambat (> 2 hari / overdue)
+      * Jumlah klaim pakaian hilang yang butuh penanganan
+    - Endpoint Verifikasi Admin:
+      POST /orders/:id/verify-payment
+      (Mengubah status menjadi LUNAS dan pesanan otomatis masuk tahap DIPROSES)
+
+[8] Penanganan Jika Lebih dari 2 Hari (SLA Keterlambatan):
+    - Sistem otomatis menandai isOverdue = true jika pengerjaan melebihi estimasi.
+    - Endpoint Kompensasi:
+      POST /orders/:id/apply-delay-compensation
+      Memberikan potongan harga / diskon kompensasi (misal diskon 20%) dan
+      menaikkan status pesanan menjadi Prioritas Darurat Laundry.
+
+[9] Penanganan Jika Baju Ada yang Hilang (Modul Klaim):
+    - Tabel baru: KlaimKehilangan (src/claims/)
+    - Pelanggan / Kasir mengajukan klaim:
+      POST /api/claims (menyertakan nama barang, kategori, deskripsi, foto bukti)
+    - Standar Kompensasi: Sistem otomatis mengkalkulasi batas ganti rugi
+      kebijakan laundry standar (hingga 10x biaya cuci satuan pakaian terkait).
+    - Admin meninjau & menyelesaikan klaim:
+      PATCH /api/claims/:id/resolve (menyetujui nominal ganti rugi yang dibayarkan)
+
+[10] Beda Kategori Beda Harga:
+    - Tabel Service diperluas dengan kolom kategori:
+      * KILOAN        : Cuci Komplit Reguler (Rp 7.000/kg), Cuci Kering (Rp 5.000/kg)
+      * EXPRESS       : Cuci Komplit 1 Hari (Rp 12.000/kg)
+      * SATUAN        : Kemeja/Blus (Rp 15.000/pcs), Jas/Blazer (Rp 35.000/pcs)
+      * BED_COVER     : Bed Cover King (Rp 30.000/pcs), Single (Rp 22.000/pcs)
+      * SEPATU_TAS    : Sepatu Sneaker (Rp 30.000/pasang), Tas Ransel (Rp 25.000/pcs)
+    - Endpoint filter: GET /api/services?kategori=...
+    - Endpoint kategori terkelompok: GET /api/services/categories
+    - Endpoint generate paket bawaan: POST /api/services/seed-defaults
+
+
+================================================================================
+2. DAFTAR FILE YANG DIBUAT / DIUBAH
+================================================================================
+File Baru Dibuat:
+1. .env.example                                : Template konfigurasi variabel env
+2. prisma/migrations/20261110234000_laundry_features_expansion/migration.sql
+                                               : Skrip migrasi SQL database
+3. src/delivery/delivery.service.ts            : Service hitung jarak & ongkir Google Maps
+4. src/delivery/delivery.module.ts             : Modul delivery
+5. src/delivery/delivery.service.spec.ts       : Unit test delivery
+6. src/claims/claims.service.ts                : Service klaim baju hilang / kompensasi
+7. src/claims/claims.controller.ts             : Controller klaim baju hilang
+8. src/claims/claims.module.ts                 : Modul klaim
+9. src/claims/claims.service.spec.ts           : Unit test klaim service
+10. src/claims/claims.controller.spec.ts       : Unit test klaim controller
+11. src/order/order.service.spec.ts            : Unit test order service
+12. src/order/order.controller.spec.ts         : Unit test order controller
+13. CATATAN_PERUBAHAN_LAUNDRY.txt              : File dokumentasi ini
+
+File Dimodifikasi:
+1. prisma/schema.prisma                        : Skema Prisma diperluas
+2. src/order/order.service.ts                  : Logika pembayaran QRIS, pre-payment guard, estimasi, SLA
+3. src/order/order.controller.ts               : Endpoint baru QRIS, admin dashboard, verifikasi, kompensasi
+4. src/order/order.module.ts                   : Import DeliveryModule
+5. src/customers/customers.service.ts          : Logika alamat nempel & dashboard pelanggan
+6. src/customers/customers.controller.ts       : Endpoint update alamat & dashboard pelanggan
+7. src/service/service.service.ts              : Logika kategori harga bertingkat & seed paket
+8. src/service/service.controller.ts           : Endpoint filter & grouping kategori
+9. src/app.module.ts                           : Pendaftaran DeliveryModule & ClaimsModule
+10. tsconfig.json                              : Penyesuaian rootDir TypeScript
+11. package.json                               : Script test Node ESM runner
+
+
+================================================================================
+3. HASIL PENGUJIAN & BUILD
+================================================================================
+- Kompilasi Project (nest build) : BERHASIL (Exit Code: 0)
+- Unit Testing (Jest)            : 7 Test Suites, 20 Tests Passed (100% LOLOS)
+================================================================================
