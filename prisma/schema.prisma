@@ -1,4 +1,3 @@
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -13,6 +12,9 @@ model Tenant {
   alamat      String?
   noTelepon   String?
   email       String?
+  latitude    Float?
+  longitude   Float?
+  tarifPerKm  Int      @default(2500)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -23,6 +25,7 @@ model Tenant {
   perfumes     Parfum[]
   bahanLaundry BahanLaundry[]
   riwayatStok  RiwayatStokBahan[]
+  klaim        KlaimKehilangan[]
 }
 
 model User {
@@ -41,16 +44,20 @@ model User {
 }
 
 model Customer {
-  id        Int      @id @default(autoincrement())
-  tenantId  Int
-  nama      String
-  noTelepon String
-  alamat    String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id            Int      @id @default(autoincrement())
+  tenantId      Int
+  nama          String
+  noTelepon     String
+  alamat        String?
+  latitude      Float?
+  longitude     Float?
+  catatanAlamat String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  tenant Tenant  @relation(fields: [tenantId], references: [id])
+  tenant Tenant            @relation(fields: [tenantId], references: [id])
   orders Order[]
+  klaim  KlaimKehilangan[]
 }
 
 model Service {
@@ -58,33 +65,60 @@ model Service {
   tenantId      Int
   namaLayanan   String
   tipe          String   @default("REGULER")
+  kategori      String   @default("KILOAN") // KILOAN, SATUAN, BED_COVER, SEPATU_TAS, KARPET_GORDYN, EXPRESS
   harga         Int
-  satuan        String   @default("KG")
+  satuan        String   @default("KG")     // KG, PCS, PASANG, METER
   estimasiWaktu Int      @default(2)
-  satuanWaktu   String   @default("HARI")
+  satuanWaktu   String   @default("HARI")   // HARI, JAM
+  deskripsi     String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
   tenant       Tenant        @relation(fields: [tenantId], references: [id])
   orderDetails OrderDetail[]
+
+  @@index([tenantId, kategori])
 }
 
 model Order {
-  id                   Int      @id @default(autoincrement())
-  tenantId             Int
-  customerId           Int
-  userId               Int
-  nomorPesanan         String
-  status               String   @default("MENUNGGU")
-  opsiPengambilan      String   @default("AMBIL_SENDIRI")
-  alamatPengantaran    String?
-  parfumId             Int?
-  beratKg              Float?
-  stokBahanDikurangiAt DateTime?
-  totalHarga           Int      @default(0)
-  catatan              String?
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  id                      Int       @id @default(autoincrement())
+  tenantId                Int
+  customerId              Int
+  userId                  Int
+  nomorPesanan            String
+  status                  String    @default("MENUNGGU_PEMBAYARAN") // MENUNGGU_PEMBAYARAN, DIPROSES, SEDANG_DICUCI, SEDANG_DISETRIKA, SIAP_DIAMBIL, SEDANG_DIANTAR, SELESAI, DIBATALKAN
+  opsiPengambilan         String    @default("AMBIL_SENDIRI")       // AMBIL_SENDIRI, DIANTAR, DIJEMPUT, ANTAR_JEMPUT
+  alamatPengantaran       String?
+  alamatLatitude          Float?
+  alamatLongitude         Float?
+  jarakKm                 Float     @default(0)
+  biayaPengantaran        Int       @default(0)
+  biayaPenjemputan        Int       @default(0)
+  totalBiayaAntarJemput   Int       @default(0)
+  subtotalLayanan         Int       @default(0)
+  diskonKompensasi        Int       @default(0)
+  totalHarga              Int       @default(0)
+  
+  // Pre-payment & QRIS
+  statusPembayaran        String    @default("BELUM_DIBAYAR")       // BELUM_DIBAYAR, MENUNGGU_VERIFIKASI, LUNAS, DIBATALKAN
+  metodePembayaran        String    @default("QRIS")
+  qrisString              String?
+  buktiPembayaran         String?
+  nominalDibayar          Int       @default(0)
+  dibayarPada             DateTime?
+  catatanPembayaran       String?
+
+  // Estimasi & SLA Keterlambatan
+  estimasiSelesaiAt       DateTime?
+  isOverdue               Boolean   @default(false)
+  keteranganKeterlambatan String?
+
+  parfumId                Int?
+  beratKg                 Float?
+  stokBahanDikurangiAt    DateTime?
+  catatan                 String?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
 
   tenant      Tenant             @relation(fields: [tenantId], references: [id])
   customer    Customer           @relation(fields: [customerId], references: [id])
@@ -92,6 +126,10 @@ model Order {
   parfum      BahanLaundry?      @relation("OrderParfum", fields: [parfumId], references: [id], onDelete: SetNull)
   details     OrderDetail[]
   riwayatStok RiwayatStokBahan[]
+  klaim       KlaimKehilangan[]
+
+  @@index([tenantId, status])
+  @@index([tenantId, statusPembayaran])
 }
 
 model OrderDetail {
@@ -104,6 +142,30 @@ model OrderDetail {
 
   order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
   service Service @relation(fields: [serviceId], references: [id])
+}
+
+model KlaimKehilangan {
+  id                  Int      @id @default(autoincrement())
+  tenantId            Int
+  orderId             Int
+  customerId          Int
+  namaBarang          String
+  kategoriBarang      String   @default("SATUAN")
+  deskripsi           String
+  fotoBukti           String?
+  estimasiNilai       Int?
+  status              String   @default("DIAJUKAN") // DIAJUKAN, DIPERIKSA, DISETUJUI, DITOLAK, DIGANTI_RUGI
+  nominalKompensasi   Int      @default(0)
+  catatanPenyelesaian String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id])
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@index([tenantId, status])
+  @@index([orderId])
 }
 
 model Parfum {

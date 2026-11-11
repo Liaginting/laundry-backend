@@ -12,6 +12,8 @@ import { ServiceModule } from './service/service.module';
 import { OrderModule } from './order/order.module';
 import { ParfumModule } from './parfum/parfum.module';
 import { BahanLaundryModule } from './bahan-laundry/bahan-laundry.module';
+import { DeliveryModule } from './delivery/delivery.module';
+import { ClaimsModule } from './claims/claims.module';
 
 @Module({
   imports: [
@@ -24,6 +26,8 @@ import { BahanLaundryModule } from './bahan-laundry/bahan-laundry.module';
     OrderModule,
     ParfumModule,
     BahanLaundryModule,
+    DeliveryModule,
+    ClaimsModule,
   ],
 
   controllers: [AppController],

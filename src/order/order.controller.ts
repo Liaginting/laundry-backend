@@ -8,24 +8,28 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-
-import { OrderService } from './order.service';
+import type { Request } from 'express';
+import {
+  OrderService,
+  CreateOrderDto,
+  PayQrisDto,
+  VerifyPaymentDto,
+  DelayCompensationDto,
+  UpdateOrderStatusDto,
+} from './order.service';
 import { JwtGuard } from '../auth/jwt/jwt.guard';
 
-@Controller('orders')
+@Controller(['orders', 'api/orders'])
 @UseGuards(JwtGuard)
 export class OrderController {
-  constructor(
-    private readonly orderService: OrderService,
-  ) {}
+  constructor(private readonly orderService: OrderService) {}
 
+  // ============================================
+  // BUAT PESANAN (ALAMAT NEMPEL + ONGKIR GMAPS)
+  // ============================================
   @Post()
-  async createOrder(
-    @Req() req: any,
-    @Body() body: any,
-  ) {
-    const user = req.user;
-
+  async createOrder(@Req() req: Request, @Body() body: CreateOrderDto) {
+    const user = (req as any).user;
     return this.orderService.createOrder(
       Number(user.tenantId),
       Number(user.sub),
@@ -33,47 +37,98 @@ export class OrderController {
     );
   }
 
-  @Get()
-  async findAll(@Req() req: any) {
-    const user = req.user;
-
-    return this.orderService.findAll(
-      Number(user.tenantId),
-    );
+  // ============================================
+  // DASHBOARD ADMIN & MONITORING SLA
+  // ============================================
+  @Get('admin/dashboard')
+  async getAdminDashboard(@Req() req: Request) {
+    const user = (req as any).user;
+    return this.orderService.getAdminDashboard(Number(user.tenantId));
   }
 
-  @Get(':id')
-  async findOne(
-    @Req() req: any,
-    @Param('id') id: string,
-  ) {
-    const user = req.user;
+  // ============================================
+  // TAMPILKAN SEMUA PESANAN
+  // ============================================
+  @Get()
+  async findAll(@Req() req: Request) {
+    const user = (req as any).user;
+    return this.orderService.findAll(Number(user.tenantId));
+  }
 
-    return this.orderService.findOne(
+  // ============================================
+  // TAMPILKAN DETAIL PESANAN
+  // ============================================
+  @Get(':id')
+  async findOne(@Req() req: Request, @Param('id') id: string) {
+    const user = (req as any).user;
+    return this.orderService.findOne(Number(user.tenantId), Number(id));
+  }
+
+  // ============================================
+  // PEMBAYARAN QRIS DIISI OLEH PELANGGAN
+  // ============================================
+  @Post(':id/pay-qris')
+  async payQris(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: PayQrisDto,
+  ) {
+    const user = (req as any).user;
+    return this.orderService.payQris(
       Number(user.tenantId),
       Number(id),
+      body,
     );
   }
 
-  // ============================
-  // UPDATE STATUS PESANAN
-  // ============================
+  // ============================================
+  // VERIFIKASI PEMBAYARAN OLEH ADMIN / KASIR
+  // ============================================
+  @Post(':id/verify-payment')
+  async verifyPayment(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: VerifyPaymentDto,
+  ) {
+    const user = (req as any).user;
+    return this.orderService.verifyPayment(
+      Number(user.tenantId),
+      Number(id),
+      body,
+    );
+  }
 
+  // ============================================
+  // UPDATE STATUS PENGERJAAN (HARUS BAYAR DULU)
+  // ============================================
   @Patch(':id/status')
   async updateStatus(
-    @Req() req: any,
+    @Req() req: Request,
     @Param('id') id: string,
-    @Body()
-    body: {
-      status: string;
-    },
+    @Body() body: UpdateOrderStatusDto,
   ) {
-    const user = req.user;
-
+    const user = (req as any).user;
     return this.orderService.updateStatus(
       Number(user.tenantId),
       Number(id),
       body.status,
+    );
+  }
+
+  // ============================================
+  // KOMPENSASI KETERLAMBATAN (> 2 HARI / OVERDUE)
+  // ============================================
+  @Post(':id/apply-delay-compensation')
+  async applyDelayCompensation(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: DelayCompensationDto,
+  ) {
+    const user = (req as any).user;
+    return this.orderService.applyDelayCompensation(
+      Number(user.tenantId),
+      Number(id),
+      body,
     );
   }
 }

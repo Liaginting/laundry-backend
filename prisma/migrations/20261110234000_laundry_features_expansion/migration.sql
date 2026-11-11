@@ -1,0 +1,64 @@
+-- AlterTable
+ALTER TABLE "Tenant" ADD COLUMN IF NOT EXISTS "latitude" DOUBLE PRECISION;
+ALTER TABLE "Tenant" ADD COLUMN IF NOT EXISTS "longitude" DOUBLE PRECISION;
+ALTER TABLE "Tenant" ADD COLUMN IF NOT EXISTS "tarifPerKm" INTEGER NOT NULL DEFAULT 2500;
+
+-- AlterTable
+ALTER TABLE "Customer" ADD COLUMN IF NOT EXISTS "latitude" DOUBLE PRECISION;
+ALTER TABLE "Customer" ADD COLUMN IF NOT EXISTS "longitude" DOUBLE PRECISION;
+ALTER TABLE "Customer" ADD COLUMN IF NOT EXISTS "catatanAlamat" TEXT;
+
+-- AlterTable
+ALTER TABLE "Service" ADD COLUMN IF NOT EXISTS "kategori" TEXT NOT NULL DEFAULT 'KILOAN';
+ALTER TABLE "Service" ADD COLUMN IF NOT EXISTS "deskripsi" TEXT;
+CREATE INDEX IF NOT EXISTS "Service_tenantId_kategori_idx" ON "Service"("tenantId", "kategori");
+
+-- AlterTable
+ALTER TABLE "Order" ALTER COLUMN "status" SET DEFAULT 'MENUNGGU_PEMBAYARAN';
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "alamatLatitude" DOUBLE PRECISION;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "alamatLongitude" DOUBLE PRECISION;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "jarakKm" DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "biayaPengantaran" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "biayaPenjemputan" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "totalBiayaAntarJemput" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "subtotalLayanan" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "diskonKompensasi" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "statusPembayaran" TEXT NOT NULL DEFAULT 'BELUM_DIBAYAR';
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "metodePembayaran" TEXT NOT NULL DEFAULT 'QRIS';
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "qrisString" TEXT;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "buktiPembayaran" TEXT;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "nominalDibayar" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "dibayarPada" TIMESTAMP(3);
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "catatanPembayaran" TEXT;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "estimasiSelesaiAt" TIMESTAMP(3);
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "isOverdue" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "keteranganKeterlambatan" TEXT;
+
+CREATE INDEX IF NOT EXISTS "Order_tenantId_status_idx" ON "Order"("tenantId", "status");
+CREATE INDEX IF NOT EXISTS "Order_tenantId_statusPembayaran_idx" ON "Order"("tenantId", "statusPembayaran");
+
+-- CreateTable
+CREATE TABLE IF NOT EXISTS "KlaimKehilangan" (
+    "id" SERIAL NOT NULL,
+    "tenantId" INTEGER NOT NULL,
+    "orderId" INTEGER NOT NULL,
+    "customerId" INTEGER NOT NULL,
+    "namaBarang" TEXT NOT NULL,
+    "kategoriBarang" TEXT NOT NULL DEFAULT 'SATUAN',
+    "deskripsi" TEXT NOT NULL,
+    "fotoBukti" TEXT,
+    "estimasiNilai" INTEGER,
+    "status" TEXT NOT NULL DEFAULT 'DIAJUKAN',
+    "nominalKompensasi" INTEGER NOT NULL DEFAULT 0,
+    "catatanPenyelesaian" TEXT,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "KlaimKehilangan_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "KlaimKehilangan_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT "KlaimKehilangan_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "KlaimKehilangan_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer"("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS "KlaimKehilangan_tenantId_status_idx" ON "KlaimKehilangan"("tenantId", "status");
+CREATE INDEX IF NOT EXISTS "KlaimKehilangan_orderId_idx" ON "KlaimKehilangan"("orderId");

@@ -4,72 +4,80 @@ import {
   Delete,
   Get,
   Param,
+  Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
-
 import type { Request } from 'express';
-
-import { ServiceService } from './service.service';
+import { ServiceService, CreateServiceDto, UpdateServiceDto } from './service.service';
 import { JwtGuard } from '../auth/jwt/jwt.guard';
 
 @Controller('api/services')
 @UseGuards(JwtGuard)
 export class ServiceController {
-  constructor(
-    private readonly serviceService: ServiceService,
-  ) {}
+  constructor(private readonly serviceService: ServiceService) {}
 
   // =========================
-  // GET SEMUA LAYANAN
+  // GET SEMUA LAYANAN (DENGAN OPSIONAL FILTER KATEGORI)
   // =========================
   @Get()
-  findAll(@Req() req: Request) {
+  findAll(@Req() req: Request, @Query('kategori') kategori?: string) {
     const user = (req as any).user;
-
-    return this.serviceService.findAll(
-      user.tenantId,
-    );
+    return this.serviceService.findAll(Number(user.tenantId), kategori);
   }
 
   // =========================
-  // TAMBAH LAYANAN
+  // GET LAYANAN DIKELOMPOKKAN BERDASARKAN KATEGORI
+  // =========================
+  @Get('categories')
+  getCategories(@Req() req: Request) {
+    const user = (req as any).user;
+    return this.serviceService.getCategories(Number(user.tenantId));
+  }
+
+  // =========================
+  // TAMBAH LAYANAN BARU
   // =========================
   @Post()
-  create(
-    @Req() req: Request,
-    @Body()
-    body: {
-      namaLayanan: string;
-      tipe?: string;
-      harga: number;
-      satuan?: string;
-      estimasiWaktu?: number;
-      satuanWaktu?: string;
-    },
-  ) {
+  create(@Req() req: Request, @Body() body: CreateServiceDto) {
     const user = (req as any).user;
-
-    return this.serviceService.create(
-      user.tenantId,
-      body,
-    );
+    return this.serviceService.create(Number(user.tenantId), body);
   }
 
   // =========================
-  // GET LAYANAN BERDASARKAN ID
+  // SEED DEFAULT SERVICES
+  // =========================
+  @Post('seed-defaults')
+  seedDefaults(@Req() req: Request) {
+    const user = (req as any).user;
+    return this.serviceService.seedDefaultServices(Number(user.tenantId));
+  }
+
+  // =========================
+  // GET LAYANAN BY ID
   // =========================
   @Get(':id')
-  findOne(
+  findOne(@Req() req: Request, @Param('id') id: string) {
+    const user = (req as any).user;
+    return this.serviceService.findOne(Number(user.tenantId), Number(id));
+  }
+
+  // =========================
+  // UPDATE LAYANAN
+  // =========================
+  @Patch(':id')
+  update(
     @Req() req: Request,
     @Param('id') id: string,
+    @Body() body: UpdateServiceDto,
   ) {
     const user = (req as any).user;
-
-    return this.serviceService.findOne(
-      user.tenantId,
+    return this.serviceService.update(
+      Number(user.tenantId),
       Number(id),
+      body,
     );
   }
 
@@ -77,15 +85,8 @@ export class ServiceController {
   // HAPUS LAYANAN
   // =========================
   @Delete(':id')
-  remove(
-    @Req() req: Request,
-    @Param('id') id: string,
-  ) {
+  remove(@Req() req: Request, @Param('id') id: string) {
     const user = (req as any).user;
-
-    return this.serviceService.remove(
-      user.tenantId,
-      Number(id),
-    );
+    return this.serviceService.remove(Number(user.tenantId), Number(id));
   }
 }
