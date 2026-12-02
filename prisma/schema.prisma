@@ -39,8 +39,9 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  tenant Tenant  @relation(fields: [tenantId], references: [id])
-  orders Order[]
+  tenant   Tenant    @relation(fields: [tenantId], references: [id])
+  orders   Order[]
+  customer Customer?
 }
 
 model Customer {
@@ -58,6 +59,10 @@ model Customer {
   tenant Tenant            @relation(fields: [tenantId], references: [id])
   orders Order[]
   klaim  KlaimKehilangan[]
+
+  // Relasi akun login pelanggan (tambahan baru)
+  userId Int?  @unique
+  user   User? @relation(fields: [userId], references: [id])
 }
 
 model Service {
@@ -65,11 +70,11 @@ model Service {
   tenantId      Int
   namaLayanan   String
   tipe          String   @default("REGULER")
-  kategori      String   @default("KILOAN") // KILOAN, SATUAN, BED_COVER, SEPATU_TAS, KARPET_GORDYN, EXPRESS
+  kategori      String   @default("KILOAN")
   harga         Int
-  satuan        String   @default("KG")     // KG, PCS, PASANG, METER
+  satuan        String   @default("KG")
   estimasiWaktu Int      @default(2)
-  satuanWaktu   String   @default("HARI")   // HARI, JAM
+  satuanWaktu   String   @default("HARI")
   deskripsi     String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
@@ -81,44 +86,44 @@ model Service {
 }
 
 model Order {
-  id                      Int       @id @default(autoincrement())
-  tenantId                Int
-  customerId              Int
-  userId                  Int
-  nomorPesanan            String
-  status                  String    @default("MENUNGGU_PEMBAYARAN") // MENUNGGU_PEMBAYARAN, DIPROSES, SEDANG_DICUCI, SEDANG_DISETRIKA, SIAP_DIAMBIL, SEDANG_DIANTAR, SELESAI, DIBATALKAN
-  opsiPengambilan         String    @default("AMBIL_SENDIRI")       // AMBIL_SENDIRI, DIANTAR, DIJEMPUT, ANTAR_JEMPUT
-  alamatPengantaran       String?
-  alamatLatitude          Float?
-  alamatLongitude         Float?
-  jarakKm                 Float     @default(0)
-  biayaPengantaran        Int       @default(0)
-  biayaPenjemputan        Int       @default(0)
-  totalBiayaAntarJemput   Int       @default(0)
-  subtotalLayanan         Int       @default(0)
-  diskonKompensasi        Int       @default(0)
-  totalHarga              Int       @default(0)
-  
+  id                    Int     @id @default(autoincrement())
+  tenantId              Int
+  customerId            Int
+  userId                Int
+  nomorPesanan          String
+  status                String  @default("MENUNGGU_PEMBAYARAN")
+  opsiPengambilan       String  @default("AMBIL_SENDIRI")
+  alamatPengantaran     String?
+  alamatLatitude        Float?
+  alamatLongitude       Float?
+  jarakKm               Float   @default(0)
+  biayaPengantaran      Int     @default(0)
+  biayaPenjemputan      Int     @default(0)
+  totalBiayaAntarJemput Int     @default(0)
+  subtotalLayanan       Int     @default(0)
+  diskonKompensasi      Int     @default(0)
+  totalHarga            Int     @default(0)
+
   // Pre-payment & QRIS
-  statusPembayaran        String    @default("BELUM_DIBAYAR")       // BELUM_DIBAYAR, MENUNGGU_VERIFIKASI, LUNAS, DIBATALKAN
-  metodePembayaran        String    @default("QRIS")
-  qrisString              String?
-  buktiPembayaran         String?
-  nominalDibayar          Int       @default(0)
-  dibayarPada             DateTime?
-  catatanPembayaran       String?
+  statusPembayaran  String    @default("BELUM_DIBAYAR")
+  metodePembayaran  String    @default("QRIS")
+  qrisString        String?
+  buktiPembayaran   String?
+  nominalDibayar    Int       @default(0)
+  dibayarPada       DateTime?
+  catatanPembayaran String?
 
   // Estimasi & SLA Keterlambatan
   estimasiSelesaiAt       DateTime?
   isOverdue               Boolean   @default(false)
   keteranganKeterlambatan String?
 
-  parfumId                Int?
-  beratKg                 Float?
-  stokBahanDikurangiAt    DateTime?
-  catatan                 String?
-  createdAt               DateTime  @default(now())
-  updatedAt               DateTime  @updatedAt
+  parfumId             Int?
+  beratKg              Float?
+  stokBahanDikurangiAt DateTime?
+  catatan              String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   tenant      Tenant             @relation(fields: [tenantId], references: [id])
   customer    Customer           @relation(fields: [customerId], references: [id])
@@ -154,7 +159,7 @@ model KlaimKehilangan {
   deskripsi           String
   fotoBukti           String?
   estimasiNilai       Int?
-  status              String   @default("DIAJUKAN") // DIAJUKAN, DIPERIKSA, DISETUJUI, DITOLAK, DIGANTI_RUGI
+  status              String   @default("DIAJUKAN")
   nominalKompensasi   Int      @default(0)
   catatanPenyelesaian String?
   createdAt           DateTime @default(now())

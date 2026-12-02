@@ -1,3 +1,4 @@
+
 import {
   BadRequestException,
   Injectable,
@@ -13,7 +14,7 @@ export class CreateOrderItemDto {
 
 export class CreateOrderDto {
   customerId!: number;
-  opsiPengambilan?: string; // AMBIL_SENDIRI, DIANTAR, DIJEMPUT, ANTAR_JEMPUT
+  opsiPengambilan?: string;
   alamatPengantaran?: string;
   alamatLatitude?: number;
   alamatLongitude?: number;
@@ -28,13 +29,18 @@ export class PayQrisDto {
   catatanPembayaran?: string;
 }
 
+export class PayCashierDto {
+  metodePembayaran!: string;
+  nominalDibayar!: number;
+}
+
 export class VerifyPaymentDto {
   disetujui!: boolean;
   catatan?: string;
 }
 
 export class DelayCompensationDto {
-  persentaseDiskon?: number; // e.g. 20 (20%)
+  persentaseDiskon?: number;
   nominalDiskon?: number;
   keterangan?: string;
 }
@@ -51,14 +57,32 @@ export class OrderService {
   ) {}
 
   // ============================================================
-  // BUAT PESANAN (PRE-PAYMENT & ALAMAT NEMPEL & ONGKIR GMAPS)
+  // BUAT PESANAN
   // ============================================================
-  async createOrder(tenantId: number, userId: number, data: CreateOrderDto) {
-    // 1. Cek pelanggan & ambil data alamat nempel
+  async createOrder(
+    tenantId: number,
+    userId: number,
+    data: CreateOrderDto,
+    role: string,
+    customerId: number,
+  ) {
+    const normalizedRole = role.toUpperCase();
+
+    if (!['ADMIN', 'STAFF', 'CUSTOMER'].includes(normalizedRole)) {
+      throw new BadRequestException('Role pengguna tidak valid');
+    }
+
+    const finalCustomerId = Number(customerId);
+
+    if (!Number.isInteger(finalCustomerId) || finalCustomerId <= 0) {
+      throw new BadRequestException('ID pelanggan tidak valid');
+    }
+
     const customer = await this.prisma.customer.findFirst({
       where: {
-        id: data.customerId,
+        id: finalCustomerId,
         tenantId,
+        ...(normalizedRole === 'CUSTOMER' ? { userId } : {}),
       },
     });
 
@@ -66,7 +90,6 @@ export class OrderService {
       throw new NotFoundException('Customer tidak ditemukan');
     }
 
-    // 2. Cek tenant untuk info tarif per KM & lokasi laundry
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
     });
@@ -75,46 +98,64 @@ export class OrderService {
       throw new NotFoundException('Tenant laundry tidak ditemukan');
     }
 
-    // 3. Minimal harus ada satu layanan
     if (!data.details || data.details.length === 0) {
       throw new BadRequestException(
         'Minimal harus ada satu layanan dalam pesanan',
       );
     }
 
-    // 4. Ambil semua ID layanan dan validasi
-    const serviceIds = data.details.map((detail) => detail.serviceId);
+    const serviceIds = data.details.map((detail) =>
+      Number(detail.serviceId),
+    );
+
+    if (
+      serviceIds.some(
+        (id) => !Number.isInteger(id) || id <= 0,
+      )
+    ) {
+      throw new BadRequestException('ID layanan tidak valid');
+    }
+
+    const uniqueServiceIds = [...new Set(serviceIds)];
+
     const services = await this.prisma.service.findMany({
       where: {
-        id: { in: serviceIds },
+        id: { in: uniqueServiceIds },
         tenantId,
       },
     });
 
-    if (services.length !== serviceIds.length) {
-      throw new BadRequestException('Salah satu layanan tidak ditemukan');
+    if (services.length !== uniqueServiceIds.length) {
+      throw new BadRequestException(
+        'Salah satu layanan tidak ditemukan',
+      );
     }
 
-    // 5. Hitung subtotal layanan & estimasi durasi pengerjaan
     let subtotalLayanan = 0;
-    let maxEstimasiJam = 48; // default 2 hari (48 jam)
+    let maxEstimasiJam = 48;
 
     const orderDetails = data.details.map((detail) => {
-      const service = services.find((item) => item.id === detail.serviceId);
+      const service = services.find(
+        (item) => item.id === Number(detail.serviceId),
+      );
+
       if (!service) {
         throw new BadRequestException(
           `Service ${detail.serviceId} tidak ditemukan`,
         );
       }
 
-      if (detail.jumlah <= 0) {
-        throw new BadRequestException('Jumlah layanan harus lebih dari 0');
+      const jumlah = Number(detail.jumlah);
+
+      if (!Number.isFinite(jumlah) || jumlah <= 0) {
+        throw new BadRequestException(
+          'Jumlah layanan harus lebih dari 0',
+        );
       }
 
-      const subtotal = service.harga * detail.jumlah;
+      const subtotal = service.harga * jumlah;
       subtotalLayanan += subtotal;
 
-      // Konversi estimasi waktu layanan ke jam untuk mencari max duration
       const durasiJam =
         service.satuanWaktu?.toUpperCase() === 'JAM'
           ? service.estimasiWaktu
@@ -126,43 +167,79 @@ export class OrderService {
 
       return {
         serviceId: service.id,
-        jumlah: detail.jumlah,
+        jumlah,
         harga: service.harga,
         subtotal,
       };
     });
 
-    // 6. Alamat nempel di data pengguna (gunakan alamat pesanan jika ada, jika tidak pakai alamat profil customer)
+    const opsiPengambilan = (
+      data.opsiPengambilan || 'AMBIL_SENDIRI'
+    ).toUpperCase();
+
+    const opsiValid = [
+      'AMBIL_SENDIRI',
+      'DIANTAR',
+      'DIJEMPUT',
+      'ANTAR_JEMPUT',
+    ];
+
+    if (!opsiValid.includes(opsiPengambilan)) {
+      throw new BadRequestException(
+        'Opsi pengambilan tidak valid',
+      );
+    }
+
+    const membutuhkanAlamat = [
+      'DIANTAR',
+      'DIJEMPUT',
+      'ANTAR_JEMPUT',
+    ].includes(opsiPengambilan);
+
+    const alamatInput = data.alamatPengantaran?.trim();
+
     const alamatFinal =
-      data.alamatPengantaran?.trim() || customer.alamat || 'Alamat Toko (Ambil di tempat)';
+      alamatInput || customer.alamat || '';
+
+    if (membutuhkanAlamat && !alamatFinal) {
+      throw new BadRequestException(
+        'Alamat diperlukan untuk layanan antar atau jemput',
+      );
+    }
+
     const latFinal =
       data.alamatLatitude !== undefined
         ? Number(data.alamatLatitude)
         : customer.latitude;
+
     const lngFinal =
       data.alamatLongitude !== undefined
         ? Number(data.alamatLongitude)
         : customer.longitude;
-
-    // 7. Hitung jarak dan ongkir antar-jemput via Google Maps / Haversine
-    const opsiPengambilan = (
-      data.opsiPengambilan || 'AMBIL_SENDIRI'
-    ).toUpperCase();
 
     let jarakKm = 0;
     let biayaPengantaran = 0;
     let biayaPenjemputan = 0;
     let totalBiayaAntarJemput = 0;
 
-    if (opsiPengambilan !== 'AMBIL_SENDIRI') {
+    if (membutuhkanAlamat) {
       const tenantOrigin =
-        tenant.latitude && tenant.longitude
-          ? { latitude: tenant.latitude, longitude: tenant.longitude }
+        tenant.latitude != null && tenant.longitude != null
+          ? {
+              latitude: tenant.latitude,
+              longitude: tenant.longitude,
+            }
           : tenant.alamat || 'Lokasi Laundry';
 
       const customerDest =
-        latFinal && lngFinal
-          ? { latitude: latFinal, longitude: lngFinal }
+        latFinal != null &&
+        lngFinal != null &&
+        Number.isFinite(Number(latFinal)) &&
+        Number.isFinite(Number(lngFinal))
+          ? {
+              latitude: Number(latFinal),
+              longitude: Number(lngFinal),
+            }
           : alamatFinal;
 
       jarakKm = await this.deliveryService.calculateDistanceKm(
@@ -170,38 +247,39 @@ export class OrderService {
         customerDest,
       );
 
-      const deliveryCost = this.deliveryService.calculateDeliveryCost(
-        opsiPengambilan,
-        jarakKm,
-        tenant.tarifPerKm || 2500,
-      );
+      const deliveryCost =
+        this.deliveryService.calculateDeliveryCost(
+          opsiPengambilan,
+          jarakKm,
+          tenant.tarifPerKm || 2500,
+        );
 
       biayaPengantaran = deliveryCost.biayaPengantaran;
       biayaPenjemputan = deliveryCost.biayaPenjemputan;
-      totalBiayaAntarJemput = deliveryCost.totalBiayaAntarJemput;
+      totalBiayaAntarJemput =
+        deliveryCost.totalBiayaAntarJemput;
     }
 
-    // 8. Total harga keseluruhan (Layanan + Ongkir Antar Jemput)
-    const totalHarga = subtotalLayanan + totalBiayaAntarJemput;
+    const totalHarga =
+      subtotalLayanan + totalBiayaAntarJemput;
 
-    // 9. Estimasi Waktu Selesai (Target Selesai = Waktu Order + Durasi Layanan)
     const estimasiSelesaiAt = new Date(
       Date.now() + maxEstimasiJam * 60 * 60 * 1000,
     );
 
-    // 10. Generate dynamic QRIS string untuk pelanggan
-    const nomorPesanan = await this.generateOrderNumber(tenantId);
+    const nomorPesanan =
+      await this.generateOrderNumber(tenantId);
+
     const qrisString = this.generateQrisString(
       tenant.namaLaundry,
       nomorPesanan,
       totalHarga,
     );
 
-    // 11. Simpan order dengan status awal MENUNGGU_PEMBAYARAN (Harus bayar dulu)
     const order = await this.prisma.order.create({
       data: {
         tenantId,
-        customerId: data.customerId,
+        customerId: finalCustomerId,
         userId,
         nomorPesanan,
         status: 'MENUNGGU_PEMBAYARAN',
@@ -209,7 +287,8 @@ export class OrderService {
         metodePembayaran: 'QRIS',
         qrisString,
         opsiPengambilan,
-        alamatPengantaran: alamatFinal,
+        alamatPengantaran:
+          alamatFinal || 'Alamat Toko (Ambil di tempat)',
         alamatLatitude: latFinal,
         alamatLongitude: lngFinal,
         jarakKm,
@@ -253,6 +332,8 @@ export class OrderService {
         totalHarusDibayar: order.totalHarga,
         subtotalLayanan: order.subtotalLayanan,
         ongkirAntarJemput: order.totalBiayaAntarJemput,
+        biayaPengantaran: order.biayaPengantaran,
+        biayaPenjemputan: order.biayaPenjemputan,
         jarakKm: order.jarakKm,
         statusPembayaran: order.statusPembayaran,
       },
@@ -261,25 +342,61 @@ export class OrderService {
   }
 
   // ============================================================
-  // PEMBAYARAN QRIS DIISI OLEH PELANGGAN
+  // PEMBAYARAN QRIS LAMA
   // ============================================================
-  async payQris(tenantId: number, orderId: number, data: PayQrisDto) {
+  async payQris(
+    tenantId: number,
+    orderId: number,
+    data: PayQrisDto,
+    customerId: number,
+  ) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, tenantId },
+      where: {
+        id: orderId,
+        tenantId,
+        customerId,
+      },
     });
 
     if (!order) {
       throw new NotFoundException('Pesanan tidak ditemukan');
     }
 
-    if (order.statusPembayaran === 'LUNAS') {
-      throw new BadRequestException('Pesanan ini sudah berstatus LUNAS');
+    if (order.status === 'DIBATALKAN') {
+      throw new BadRequestException(
+        'Pesanan yang dibatalkan tidak dapat dibayar',
+      );
     }
 
-    // Validasi nominal bayar tidak boleh kurang dari total tagihan
-    if (data.nominalDibayar < order.totalHarga) {
+    if (order.statusPembayaran === 'LUNAS') {
       throw new BadRequestException(
-        `Nominal pembayaran (Rp ${data.nominalDibayar.toLocaleString('id-ID')}) kurang dari total tagihan (Rp ${order.totalHarga.toLocaleString('id-ID')}). Harap bayar sesuai nominal.`,
+        'Pesanan ini sudah berstatus LUNAS',
+      );
+    }
+
+    if (order.statusPembayaran === 'MENUNGGU_VERIFIKASI') {
+      throw new BadRequestException(
+        'Pembayaran sebelumnya masih menunggu verifikasi admin/kasir.',
+      );
+    }
+
+    const nominal = Number(data.nominalDibayar);
+
+    if (!Number.isSafeInteger(nominal) || nominal <= 0) {
+      throw new BadRequestException(
+        'Nominal pembayaran harus berupa angka bulat lebih dari 0',
+      );
+    }
+
+    if (nominal < order.totalHarga) {
+      throw new BadRequestException(
+        `Nominal pembayaran kurang dari total tagihan Rp ${order.totalHarga.toLocaleString('id-ID')}`,
+      );
+    }
+
+    if (!data.buktiPembayaran?.trim()) {
+      throw new BadRequestException(
+        'Bukti pembayaran wajib disertakan',
       );
     }
 
@@ -287,11 +404,11 @@ export class OrderService {
       where: { id: orderId },
       data: {
         statusPembayaran: 'MENUNGGU_VERIFIKASI',
-        nominalDibayar: data.nominalDibayar,
-        buktiPembayaran: data.buktiPembayaran || 'QRIS-PAYMENT-CONFIRMED-BY-USER',
+        nominalDibayar: nominal,
+        buktiPembayaran: data.buktiPembayaran,
         catatanPembayaran:
           data.catatanPembayaran ||
-          `Pelanggan telah mengisi pembayaran QRIS sebesar Rp ${data.nominalDibayar.toLocaleString('id-ID')}`,
+          `Pelanggan mengirim pembayaran QRIS sebesar Rp ${nominal.toLocaleString('id-ID')}`,
       },
       include: {
         customer: true,
@@ -305,7 +422,200 @@ export class OrderService {
 
     return {
       message:
-        'Konfirmasi pembayaran QRIS berhasil dikirim! Menunggu verifikasi admin/kasir untuk mulai proses cuci.',
+        'Konfirmasi pembayaran QRIS berhasil dikirim. Menunggu verifikasi admin/kasir.',
+      order: this.formatOrderResponse(updated),
+    };
+  }
+
+  // ============================================================
+  // UPLOAD BUKTI PEMBAYARAN QRIS PELANGGAN
+  // ============================================================
+  async uploadPaymentProof(
+    tenantId: number,
+    orderId: number,
+    customerId: number,
+    data: {
+      nominalDibayar: number;
+      catatanPembayaran?: string;
+    },
+    buktiPembayaran: string,
+  ) {
+    const order = await this.prisma.order.findFirst({
+      where: {
+        id: orderId,
+        tenantId,
+        customerId,
+      },
+    });
+
+    if (!order) {
+      throw new NotFoundException('Pesanan tidak ditemukan');
+    }
+
+    if (order.status === 'DIBATALKAN') {
+      throw new BadRequestException(
+        'Pesanan yang dibatalkan tidak dapat dibayar',
+      );
+    }
+
+    if (order.statusPembayaran === 'LUNAS') {
+      throw new BadRequestException(
+        'Pesanan ini sudah berstatus LUNAS',
+      );
+    }
+
+    if (order.statusPembayaran === 'MENUNGGU_VERIFIKASI') {
+      throw new BadRequestException(
+        'Bukti pembayaran sebelumnya masih menunggu verifikasi',
+      );
+    }
+
+    if (!buktiPembayaran) {
+      throw new BadRequestException(
+        'Bukti pembayaran wajib diunggah',
+      );
+    }
+
+    const nominal = Number(data.nominalDibayar);
+
+    if (!Number.isSafeInteger(nominal) || nominal <= 0) {
+      throw new BadRequestException(
+        'Nominal pembayaran harus berupa angka bulat lebih dari 0',
+      );
+    }
+
+    if (nominal < order.totalHarga) {
+      throw new BadRequestException(
+        `Nominal pembayaran kurang. Total tagihan Rp ${order.totalHarga.toLocaleString('id-ID')}`,
+      );
+    }
+
+    const updated = await this.prisma.order.update({
+      where: {
+        id: orderId,
+      },
+      data: {
+        metodePembayaran: 'QRIS',
+        statusPembayaran: 'MENUNGGU_VERIFIKASI',
+        nominalDibayar: nominal,
+        buktiPembayaran,
+        catatanPembayaran:
+          data.catatanPembayaran?.trim() ||
+          'Pelanggan telah mengunggah bukti pembayaran QRIS.',
+      },
+      include: {
+        customer: true,
+        details: {
+          include: {
+            service: true,
+          },
+        },
+      },
+    });
+
+    return {
+      message:
+        'Bukti pembayaran berhasil dikirim. Silakan menunggu verifikasi admin/kasir.',
+      order: this.formatOrderResponse(updated),
+    };
+  }
+
+  // ============================================================
+  // PEMBAYARAN LANGSUNG DI KASIR (TUNAI / QRIS)
+  // ============================================================
+  async payCashier(
+    tenantId: number,
+    orderId: number,
+    data: PayCashierDto,
+  ) {
+    const metode = String(data.metodePembayaran || '').toUpperCase();
+    const nominal = Number(data.nominalDibayar);
+
+    if (!['TUNAI', 'QRIS'].includes(metode)) {
+      throw new BadRequestException(
+        'Metode pembayaran hanya boleh TUNAI atau QRIS.',
+      );
+    }
+
+    if (!Number.isSafeInteger(nominal) || nominal <= 0) {
+      throw new BadRequestException(
+        'Nominal pembayaran harus berupa angka bulat lebih dari 0.',
+      );
+    }
+
+    const order = await this.prisma.order.findFirst({
+      where: {
+        id: orderId,
+        tenantId,
+      },
+    });
+
+    if (!order) {
+      throw new NotFoundException('Pesanan tidak ditemukan.');
+    }
+
+    if (order.statusPembayaran === 'LUNAS') {
+      throw new BadRequestException(
+        'Pesanan ini sudah dibayar lunas.',
+      );
+    }
+
+    if (order.status === 'DIBATALKAN') {
+      throw new BadRequestException(
+        'Pesanan yang dibatalkan tidak dapat dibayar.',
+      );
+    }
+
+    if (order.statusPembayaran === 'MENUNGGU_VERIFIKASI') {
+      throw new BadRequestException(
+        'Pesanan memiliki pembayaran online yang menunggu verifikasi. Selesaikan verifikasi terlebih dahulu.',
+      );
+    }
+
+    if (nominal < order.totalHarga) {
+      throw new BadRequestException(
+        `Nominal pembayaran kurang. Total tagihan Rp ${order.totalHarga.toLocaleString('id-ID')}.`,
+      );
+    }
+
+    const updated = await this.prisma.order.update({
+      where: {
+        id: orderId,
+      },
+      data: {
+        metodePembayaran: metode,
+        nominalDibayar: nominal,
+        statusPembayaran: 'LUNAS',
+        status: 'DIPROSES',
+        dibayarPada: new Date(),
+        catatanPembayaran:
+          metode === 'TUNAI'
+            ? 'Pembayaran tunai diterima dan dikonfirmasi oleh kasir.'
+            : 'Pembayaran QRIS telah diperiksa dan dikonfirmasi oleh kasir.',
+      },
+      include: {
+        customer: true,
+        user: {
+          select: {
+            id: true,
+            nama: true,
+            kodeKasir: true,
+          },
+        },
+        details: {
+          include: {
+            service: true,
+          },
+        },
+      },
+    });
+
+    return {
+      message: `Pembayaran ${metode} berhasil dikonfirmasi. Pesanan sekarang berstatus DIPROSES.`,
+      kembalian:
+        metode === 'TUNAI'
+          ? nominal - order.totalHarga
+          : 0,
       order: this.formatOrderResponse(updated),
     };
   }
@@ -319,7 +629,10 @@ export class OrderService {
     data: VerifyPaymentDto,
   ) {
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, tenantId },
+      where: {
+        id: orderId,
+        tenantId,
+      },
       include: {
         details: {
           include: {
@@ -333,15 +646,24 @@ export class OrderService {
       throw new NotFoundException('Pesanan tidak ditemukan');
     }
 
-    if (data.disetujui) {
-      // Hitung ulang estimasi selesai mulai dari pembayaran diterima
+    if (order.statusPembayaran !== 'MENUNGGU_VERIFIKASI') {
+      throw new BadRequestException(
+        'Pesanan belum memiliki pembayaran yang menunggu verifikasi.',
+      );
+    }
+
+    if (data.disetujui === true) {
       let maxEstimasiJam = 48;
-      for (const d of order.details) {
+
+      for (const detail of order.details) {
         const jam =
-          d.service.satuanWaktu?.toUpperCase() === 'JAM'
-            ? d.service.estimasiWaktu
-            : d.service.estimasiWaktu * 24;
-        if (jam > maxEstimasiJam) maxEstimasiJam = jam;
+          detail.service.satuanWaktu?.toUpperCase() === 'JAM'
+            ? detail.service.estimasiWaktu
+            : detail.service.estimasiWaktu * 24;
+
+        if (jam > maxEstimasiJam) {
+          maxEstimasiJam = jam;
+        }
       }
 
       const estimasiSelesaiAt = new Date(
@@ -356,7 +678,8 @@ export class OrderService {
           dibayarPada: new Date(),
           estimasiSelesaiAt,
           catatanPembayaran:
-            data.catatan || 'Pembayaran QRIS telah diverifikasi valid oleh Admin.',
+            data.catatan ||
+            'Pembayaran QRIS telah diverifikasi valid oleh Admin/Kasir.',
         },
         include: {
           customer: true,
@@ -373,37 +696,46 @@ export class OrderService {
           'Pembayaran QRIS berhasil diverifikasi LUNAS. Status pesanan sekarang DIPROSES.',
         order: this.formatOrderResponse(updated),
       };
-    } else {
-      // Ditolak
-      const updated = await this.prisma.order.update({
-        where: { id: orderId },
-        data: {
-          statusPembayaran: 'BELUM_DIBAYAR',
-          catatanPembayaran:
-            data.catatan || 'Pembayaran QRIS ditolak/tidak valid. Harap bayar ulang.',
-        },
-        include: {
-          customer: true,
-          details: {
-            include: {
-              service: true,
-            },
+    }
+
+    const updated = await this.prisma.order.update({
+      where: { id: orderId },
+      data: {
+        statusPembayaran: 'BELUM_DIBAYAR',
+        buktiPembayaran: null,
+        nominalDibayar: 0,
+        catatanPembayaran:
+          data.catatan ||
+          'Pembayaran QRIS ditolak/tidak valid. Harap bayar ulang.',
+      },
+      include: {
+        customer: true,
+        details: {
+          include: {
+            service: true,
           },
         },
-      });
+      },
+    });
 
-      return {
-        message: 'Pembayaran ditolak. Pelanggan diminta mengisi ulang.',
-        order: this.formatOrderResponse(updated),
-      };
-    }
+    return {
+      message:
+        'Pembayaran ditolak. Pelanggan diminta mengisi ulang pembayaran.',
+      order: this.formatOrderResponse(updated),
+    };
   }
 
   // ============================================================
-  // UPDATE STATUS PENGERJAAN LAUNDRY (HARUS BAYAR DULU GUARD)
+  // UPDATE STATUS PENGERJAAN LAUNDRY
   // ============================================================
-  async updateStatus(tenantId: number, orderId: number, status: string) {
-    const normStatus = status.toUpperCase();
+  async updateStatus(
+    tenantId: number,
+    orderId: number,
+    data: UpdateOrderStatusDto | string,
+  ) {
+    const normStatus = (
+      typeof data === 'string' ? data : data.status
+    )?.toUpperCase();
 
     const allowedStatuses = [
       'MENUNGGU_PEMBAYARAN',
@@ -416,7 +748,7 @@ export class OrderService {
       'DIBATALKAN',
     ];
 
-    if (!allowedStatuses.includes(normStatus)) {
+    if (!normStatus || !allowedStatuses.includes(normStatus)) {
       throw new BadRequestException('Status pesanan tidak valid');
     }
 
@@ -431,8 +763,6 @@ export class OrderService {
       throw new NotFoundException('Pesanan tidak ditemukan');
     }
 
-    // SYARAT MUTLAK: HARUS BAYAR DULU SISTEMNYA!
-    // Tidak boleh diproses cuci bila belum lunas
     const processingStatuses = [
       'DIPROSES',
       'SEDANG_DICUCI',
@@ -447,7 +777,7 @@ export class OrderService {
       order.statusPembayaran !== 'LUNAS'
     ) {
       throw new BadRequestException(
-        `Harus bayar dulu! Pesanan ini masih berstatus pembayaran '${order.statusPembayaran}'. Pembayaran QRIS harus LUNAS sebelum cucian diproses.`,
+        `Harus bayar dulu! Pesanan ini masih berstatus pembayaran '${order.statusPembayaran}'. Pembayaran harus LUNAS sebelum cucian diproses.`,
       );
     }
 
@@ -477,7 +807,7 @@ export class OrderService {
   }
 
   // ============================================================
-  // PENANGANAN KETERLAMBATAN (> 2 HARI / OVERDUE SLA)
+  // KOMPENSASI KETERLAMBATAN
   // ============================================================
   async applyDelayCompensation(
     tenantId: number,
@@ -492,13 +822,16 @@ export class OrderService {
       throw new NotFoundException('Pesanan tidak ditemukan');
     }
 
-    // Hitung nominal diskon kompensasi (default 20% jika pesanan lebih dari 2 hari / overdue)
     let diskonNominal = 0;
+
     if (dto.nominalDiskon && dto.nominalDiskon > 0) {
       diskonNominal = dto.nominalDiskon;
     } else {
       const persentase = dto.persentaseDiskon || 20;
-      diskonNominal = Math.round((order.subtotalLayanan * persentase) / 100);
+
+      diskonNominal = Math.round(
+        (order.subtotalLayanan * persentase) / 100,
+      );
     }
 
     const hargaSetelahKompensasi = Math.max(
@@ -554,48 +887,79 @@ export class OrderService {
     });
 
     const now = new Date();
+
     const todayStart = new Date(
       now.getFullYear(),
       now.getMonth(),
       now.getDate(),
     );
 
-    // Filter & hitung metrik
-    const ordersHariIni = allOrders.filter((o) => o.createdAt >= todayStart);
+    const ordersHariIni = allOrders.filter(
+      (o) => o.createdAt >= todayStart,
+    );
+
     const pendingPembayaran = allOrders.filter(
       (o) => o.statusPembayaran === 'BELUM_DIBAYAR',
     );
+
     const pendingVerifikasi = allOrders.filter(
       (o) => o.statusPembayaran === 'MENUNGGU_VERIFIKASI',
     );
+
     const sedangCuci = allOrders.filter((o) =>
-      ['DIPROSES', 'SEDANG_DICUCI', 'SEDANG_DISETRIKA'].includes(o.status),
+      ['DIPROSES', 'SEDANG_DICUCI', 'SEDANG_DISETRIKA'].includes(
+        o.status,
+      ),
     );
 
-    // Deteksi keterlambatan (> 2 hari atau lewat estimasiSelesaiAt)
     const overdueOrders = allOrders.filter((o) => {
-      if (['SELESAI', 'DIBATALKAN'].includes(o.status)) return false;
+      if (['SELESAI', 'DIBATALKAN'].includes(o.status)) {
+        return false;
+      }
+
       if (o.isOverdue) return true;
-      if (o.estimasiSelesaiAt && new Date(o.estimasiSelesaiAt) < now) return true;
-      // Jika order sudah berumur > 2 hari (48 jam) dan belum selesai
-      const ageHours = (now.getTime() - new Date(o.createdAt).getTime()) / (1000 * 60 * 60);
+
+      if (
+        o.estimasiSelesaiAt &&
+        new Date(o.estimasiSelesaiAt) < now
+      ) {
+        return true;
+      }
+
+      const ageHours =
+        (now.getTime() - new Date(o.createdAt).getTime()) /
+        (1000 * 60 * 60);
+
       return ageHours >= 48;
     });
 
-    // Klaim baju hilang / rusak
-    const totalKlaim = await this.prisma.klaimKehilangan.count({
-      where: { tenantId },
-    });
-    const klaimPerluTindakan = await this.prisma.klaimKehilangan.findMany({
-      where: {
-        tenantId,
-        status: { in: ['DIAJUKAN', 'DIPERIKSA'] },
-      },
-      include: {
-        order: { select: { nomorPesanan: true } },
-        customer: { select: { nama: true, noTelepon: true } },
-      },
-    });
+    const totalKlaim =
+      await this.prisma.klaimKehilangan.count({
+        where: { tenantId },
+      });
+
+    const klaimPerluTindakan =
+      await this.prisma.klaimKehilangan.findMany({
+        where: {
+          tenantId,
+          status: {
+            in: ['DIAJUKAN', 'DIPERIKSA'],
+          },
+        },
+        include: {
+          order: {
+            select: {
+              nomorPesanan: true,
+            },
+          },
+          customer: {
+            select: {
+              nama: true,
+              noTelepon: true,
+            },
+          },
+        },
+      });
 
     const pendapatanHariIni = ordersHariIni
       .filter((o) => o.statusPembayaran === 'LUNAS')
@@ -614,12 +978,15 @@ export class OrderService {
         sedangDicuci: sedangCuci.length,
         pesananTerlambat: overdueOrders.length,
         klaimBajuHilang: totalKlaim,
-        klaimMenungguPenyelesaian: klaimPerluTindakan.length,
+        klaimMenungguPenyelesaian:
+          klaimPerluTindakan.length,
         pendapatanHariIni,
         pendapatanTotal,
       },
       perluPerhatianSegera: {
-        verifikasiQris: pendingVerifikasi.map((o) => this.formatOrderResponse(o)),
+        verifikasiQris: pendingVerifikasi.map((o) =>
+          this.formatOrderResponse(o),
+        ),
         pesananTerlambatLebih2Hari: overdueOrders.map((o) =>
           this.formatOrderResponse(o),
         ),
@@ -629,11 +996,29 @@ export class OrderService {
   }
 
   // ============================================================
-  // TAMPILKAN SEMUA PESANAN
+  // TAMPILKAN PESANAN
   // ============================================================
-  async findAll(tenantId: number) {
+  async findAll(
+    tenantId: number,
+    role?: string,
+    customerId?: number,
+  ) {
+    const normalizedRole = role?.toUpperCase();
+
+    if (
+      normalizedRole === 'CUSTOMER' &&
+      (!customerId || !Number.isInteger(customerId))
+    ) {
+      throw new NotFoundException(
+        'Profil pelanggan tidak ditemukan',
+      );
+    }
+
     const orders = await this.prisma.order.findMany({
-      where: { tenantId },
+      where: {
+        tenantId,
+        ...(normalizedRole === 'CUSTOMER' ? { customerId } : {}),
+      },
       include: {
         customer: true,
         user: {
@@ -661,11 +1046,19 @@ export class OrderService {
   // ============================================================
   // TAMPILKAN DETAIL PESANAN
   // ============================================================
-  async findOne(tenantId: number, id: number) {
+  async findOne(
+    tenantId: number,
+    id: number,
+    role?: string,
+    customerId?: number,
+  ) {
+    const normalizedRole = role?.toUpperCase();
+
     const order = await this.prisma.order.findFirst({
       where: {
         id,
         tenantId,
+        ...(normalizedRole === 'CUSTOMER' ? { customerId } : {}),
       },
       include: {
         customer: true,
@@ -695,11 +1088,15 @@ export class OrderService {
   // ============================================================
   // GENERATE NOMOR PESANAN
   // ============================================================
-  private async generateOrderNumber(tenantId: number): Promise<string> {
+  private async generateOrderNumber(
+    tenantId: number,
+  ): Promise<string> {
     const count = await this.prisma.order.count({
       where: { tenantId },
     });
+
     const nextNumber = count + 1;
+
     return `ORD-${String(nextNumber).padStart(4, '0')}`;
   }
 
@@ -711,15 +1108,19 @@ export class OrderService {
     nomorPesanan: string,
     amount: number,
   ): string {
-    const cleanName = namaLaundry.replace(/[^a-zA-Z0-9 ]/g, '').toUpperCase();
+    const cleanName = namaLaundry
+      .replace(/[^a-zA-Z0-9 ]/g, '')
+      .toUpperCase();
+
     return `00020101021226500016ID.CO.QRIS.WWW01189360099900000000020215${nomorPesanan}520458125303360540${amount}5802ID59${cleanName.length < 10 ? '0' + cleanName.length : cleanName.length}${cleanName}6007JAKARTA6304ABCD`;
   }
 
   // ============================================================
-  // FORMAT ORDER RESPONSE DENGAN ESTIMASI SISA WAKTU & STATUS OVERDUE
+  // FORMAT ORDER RESPONSE
   // ============================================================
   private formatOrderResponse(order: any) {
     const now = new Date();
+
     let isOverdue = order.isOverdue || false;
     let sisaWaktuStr = 'Belum dimulai';
 
@@ -727,20 +1128,37 @@ export class OrderService {
       const target = new Date(order.estimasiSelesaiAt);
       const diffMs = target.getTime() - now.getTime();
 
-      if (diffMs <= 0 && !['SELESAI', 'DIBATALKAN'].includes(order.status)) {
+      if (
+        diffMs <= 0 &&
+        !['SELESAI', 'DIBATALKAN'].includes(order.status)
+      ) {
         isOverdue = true;
-        const overdueHours = Math.abs(Math.floor(diffMs / (1000 * 60 * 60)));
-        sisaWaktuStr = `Terlambat ${overdueHours} jam (Overdue SLA)`;
-      } else if (!['SELESAI', 'DIBATALKAN'].includes(order.status)) {
-        const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+
+        const overdueHours = Math.abs(
+          Math.floor(diffMs / (1000 * 60 * 60)),
+        );
+
+        sisaWaktuStr =
+          `Terlambat ${overdueHours} jam (Overdue SLA)`;
+      } else if (
+        !['SELESAI', 'DIBATALKAN'].includes(order.status)
+      ) {
+        const diffHours = Math.floor(
+          diffMs / (1000 * 60 * 60),
+        );
+
         const diffDays = Math.floor(diffHours / 24);
         const remHours = diffHours % 24;
+
         sisaWaktuStr =
           diffDays > 0
             ? `${diffDays} hari ${remHours} jam lagi`
             : `${remHours} jam lagi`;
       } else {
-        sisaWaktuStr = order.status === 'SELESAI' ? 'Selesai' : 'Dibatalkan';
+        sisaWaktuStr =
+          order.status === 'SELESAI'
+            ? 'Selesai'
+            : 'Dibatalkan';
       }
     }
 

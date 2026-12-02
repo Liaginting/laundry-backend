@@ -1,3 +1,4 @@
+
 import { Body, Controller, Post } from '@nestjs/common';
 import { AuthService } from './auth.service';
 
@@ -57,5 +58,41 @@ export class AuthController {
     },
   ) {
     return this.authService.register(body);
+  }
+
+  // =========================
+  // REGISTER PELANGGAN
+  // =========================
+  @Post('register-customer')
+  registerCustomer(
+    @Body()
+    body: {
+      tenantId: number;
+      nama: string;
+      noTelepon: string;
+      email: string;
+      password: string;
+      alamat?: string;
+      catatanAlamat?: string;
+    },
+  ) {
+    return this.authService.registerCustomer(body);
+  }
+
+  // =========================
+  // LOGIN PELANGGAN
+  // =========================
+  @Post('login-customer')
+  loginCustomer(
+    @Body()
+    body: {
+      email: string;
+      password: string;
+    },
+  ) {
+    return this.authService.loginCustomer(
+      body.email,
+      body.password,
+    );
   }
 }

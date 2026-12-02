@@ -1,3 +1,4 @@
+
 import {
   Injectable,
   NotFoundException,
@@ -28,12 +29,8 @@ export class CustomersService {
 
   async findAll(tenantId: number) {
     return this.prisma.customer.findMany({
-      where: {
-        tenantId,
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
     });
   }
 
@@ -44,8 +41,14 @@ export class CustomersService {
         nama: data.nama,
         noTelepon: data.noTelepon,
         alamat: data.alamat,
-        latitude: data.latitude ? Number(data.latitude) : null,
-        longitude: data.longitude ? Number(data.longitude) : null,
+        latitude:
+          data.latitude !== undefined && data.latitude !== null
+            ? Number(data.latitude)
+            : null,
+        longitude:
+          data.longitude !== undefined && data.longitude !== null
+            ? Number(data.longitude)
+            : null,
         catatanAlamat: data.catatanAlamat,
       },
     });
@@ -59,9 +62,7 @@ export class CustomersService {
       },
       include: {
         orders: {
-          orderBy: {
-            createdAt: 'desc',
-          },
+          orderBy: { createdAt: 'desc' },
           take: 5,
           include: {
             details: {
@@ -81,22 +82,32 @@ export class CustomersService {
     return customer;
   }
 
-  async update(tenantId: number, id: number, data: UpdateCustomerDto) {
+  async update(
+    tenantId: number,
+    id: number,
+    data: UpdateCustomerDto,
+  ) {
     await this.findOne(tenantId, id);
 
     return this.prisma.customer.update({
-      where: {
-        id,
-      },
+      where: { id },
       data: {
         ...(data.nama && { nama: data.nama }),
         ...(data.noTelepon && { noTelepon: data.noTelepon }),
-        ...(data.alamat !== undefined && { alamat: data.alamat }),
+        ...(data.alamat !== undefined && {
+          alamat: data.alamat,
+        }),
         ...(data.latitude !== undefined && {
-          latitude: data.latitude ? Number(data.latitude) : null,
+          latitude:
+            data.latitude !== null && data.latitude !== undefined
+              ? Number(data.latitude)
+              : null,
         }),
         ...(data.longitude !== undefined && {
-          longitude: data.longitude ? Number(data.longitude) : null,
+          longitude:
+            data.longitude !== null && data.longitude !== undefined
+              ? Number(data.longitude)
+              : null,
         }),
         ...(data.catatanAlamat !== undefined && {
           catatanAlamat: data.catatanAlamat,
@@ -107,7 +118,8 @@ export class CustomersService {
 
   /**
    * DASHBOARD PELANGGAN
-   * Menampilkan ringkasan akun, alamat tersimpan, order aktif, estimasi selesai, dan riwayat pesanan.
+   * Menampilkan ringkasan akun, pesanan aktif,
+   * pesanan selesai, pesanan dibatalkan, dan klaim.
    */
   async getDashboard(tenantId: number, customerId: number) {
     const customer = await this.prisma.customer.findFirst({
@@ -121,7 +133,7 @@ export class CustomersService {
       throw new NotFoundException('Pelanggan tidak ditemukan');
     }
 
-    // Ambil semua pesanan milik pelanggan
+    // Ambil semua pesanan terbaru milik pelanggan.
     const allOrders = await this.prisma.order.findMany({
       where: {
         tenantId,
@@ -143,9 +155,12 @@ export class CustomersService {
 
     const now = new Date();
 
-    // Format dan pisahkan pesanan aktif dan pesanan selesai
+    // Pesanan yang masih aktif.
     const pesananAktif = allOrders
-      .filter((o) => !['SELESAI', 'DIBATALKAN'].includes(o.status))
+      .filter(
+        (order) =>
+          !['SELESAI', 'DIBATALKAN'].includes(order.status),
+      )
       .map((order) => {
         let sisaWaktuStr = 'Belum dimulai';
         let isOverdue = order.isOverdue;
@@ -156,10 +171,17 @@ export class CustomersService {
 
           if (diffMs <= 0) {
             isOverdue = true;
-            const overdueHours = Math.abs(Math.floor(diffMs / (1000 * 60 * 60)));
+
+            const overdueHours = Math.abs(
+              Math.floor(diffMs / (1000 * 60 * 60)),
+            );
+
             sisaWaktuStr = `Terlambat ${overdueHours} jam (Overdue)`;
           } else {
-            const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+            const diffHours = Math.floor(
+              diffMs / (1000 * 60 * 60),
+            );
+
             const diffDays = Math.floor(diffHours / 24);
             const remainingHours = diffHours % 24;
 
@@ -184,32 +206,55 @@ export class CustomersService {
         };
       });
 
-    const riwayatPesanan = allOrders.filter((o) =>
-      ['SELESAI', 'DIBATALKAN'].includes(o.status),
+    // Hanya status SELESAI yang dihitung sebagai pesanan selesai.
+    const pesananSelesai = allOrders.filter(
+      (order) => order.status === 'SELESAI',
     );
 
-    // Ambil daftar klaim pakaian hilang / rusak milik pelanggan
-    const klaimList = await this.prisma.klaimKehilangan.findMany({
-      where: {
-        tenantId,
-        customerId,
-      },
-      include: {
-        order: {
-          select: {
-            nomorPesanan: true,
-            createdAt: true,
+    // Pesanan yang dibatalkan dipisahkan.
+    const pesananDibatalkan = allOrders.filter(
+      (order) => order.status === 'DIBATALKAN',
+    );
+
+    // Riwayat tetap mencakup pesanan selesai dan dibatalkan.
+    const riwayatPesanan = [
+      ...pesananSelesai,
+      ...pesananDibatalkan,
+    ].sort(
+      (a, b) =>
+        new Date(b.createdAt).getTime() -
+        new Date(a.createdAt).getTime(),
+    );
+
+    // Ambil daftar klaim pakaian hilang/rusak.
+    const klaimList =
+      await this.prisma.klaimKehilangan.findMany({
+        where: {
+          tenantId,
+          customerId,
+        },
+        include: {
+          order: {
+            select: {
+              nomorPesanan: true,
+              createdAt: true,
+            },
           },
         },
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
-    });
+        orderBy: {
+          createdAt: 'desc',
+        },
+      });
 
+    // Pengeluaran hanya dihitung dari pesanan yang sudah lunas.
     const totalPengeluaran = allOrders
-      .filter((o) => o.statusPembayaran === 'LUNAS')
-      .reduce((acc, curr) => acc + curr.totalHarga, 0);
+      .filter(
+        (order) => order.statusPembayaran === 'LUNAS',
+      )
+      .reduce(
+        (total, order) => total + order.totalHarga,
+        0,
+      );
 
     return {
       customer: {
@@ -223,14 +268,18 @@ export class CustomersService {
           catatanAlamat: customer.catatanAlamat || '-',
         },
       },
+
       ringkasan: {
         totalPesanan: allOrders.length,
         pesananAktif: pesananAktif.length,
-        pesananSelesai: riwayatPesanan.length,
+        pesananSelesai: pesananSelesai.length,
         totalPengeluaran,
         totalKlaim: klaimList.length,
       },
+
       pesananAktif,
+      pesananSelesai,
+      pesananDibatalkan,
       riwayatPesanan,
       klaimKehilangan: klaimList,
     };
